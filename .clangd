@@ -1,0 +1,14 @@
+Index:
+  Background: Build
+
+QueryDriver:
+  - /Users/ronniedelossantos/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-g++
+
+CompileFlags:
+  Add:
+    - "-D__GNUC__=12"
+    - "-D__GNUC_MINOR__=3"
+    - "-D__GNUC_PATCHLEVEL__=1"
+  Remove: 
+    - "-fstrict-volatile-bitfields"
+    - "-fno-tree-switch-conversion"

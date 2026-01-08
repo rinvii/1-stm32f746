@@ -1,0 +1,207 @@
+// clang-format off
+#include "stm32f7xx_hal.h"
+#include "stm32746g_discovery.h"
+#include "stm32746g_discovery_sdram.h"
+#include "stm32746g_discovery_lcd.h"
+#include "stm32746g_discovery_ts.h"
+// clang-format on
+
+// Interrupts
+extern "C" void SysTick_Handler(void) { HAL_IncTick(); }
+
+// Prototypes
+void SystemClock_Config(void);
+void Error_Handler(void);
+void Init_Game(void);
+void Draw_Grid(void);
+void Draw_X(int row, int col);
+void Draw_O(int row, int col);
+int Check_Winner(void);
+
+// State
+// 0 = Empty, 1 = X, 2 = O
+uint8_t board[3][3];
+uint8_t currentPlayer = 1;
+uint8_t gameActive = 1;
+
+// Screen Dimensions
+const int CELL_W = 480 / 3;
+const int CELL_H = 272 / 3;
+
+int main(void) {
+  HAL_Init();
+  BSP_LED_Init(LED1);
+  SystemClock_Config();
+
+  // LCD Init
+  if (BSP_LCD_Init() != LCD_OK)
+    Error_Handler();
+
+  BSP_LCD_LayerDefaultInit(0, LCD_FB_START_ADDRESS);
+  BSP_LCD_SelectLayer(0);
+  BSP_LCD_DisplayOn();
+
+  // Touch Init
+  if (BSP_TS_Init(BSP_LCD_GetXSize(), BSP_LCD_GetYSize()) != TS_OK) {
+    Error_Handler();
+  }
+
+  // Start
+  Init_Game();
+
+  TS_StateTypeDef TS_State;
+
+  while (1) {
+    // Touch
+    BSP_TS_GetState(&TS_State);
+
+    if (TS_State.touchDetected) {
+      int col = TS_State.touchX[0] / CELL_W;
+      int row = TS_State.touchY[0] / CELL_H;
+
+      // Handle Input
+      if (gameActive) {
+        if (board[row][col] == 0) {
+          board[row][col] = currentPlayer;
+
+          if (currentPlayer == 1) {
+            Draw_X(row, col);
+            currentPlayer = 2;
+          } else {
+            Draw_O(row, col);
+            currentPlayer = 1;
+          }
+
+          // Check Win
+          int winner = Check_Winner();
+          if (winner > 0) {
+            gameActive = 0;
+            BSP_LCD_SetBackColor(LCD_COLOR_BLACK);
+            BSP_LCD_SetTextColor(LCD_COLOR_GREEN);
+            if (winner == 1)
+              BSP_LCD_DisplayStringAt(0, 120, (uint8_t *)"X WINS!",
+                                      CENTER_MODE);
+            else
+              BSP_LCD_DisplayStringAt(0, 120, (uint8_t *)"O WINS!",
+                                      CENTER_MODE);
+          }
+        }
+      } else {
+        // Reset
+        Init_Game();
+      }
+
+      // Debounce
+      HAL_Delay(300);
+    }
+
+    HAL_Delay(10);
+  }
+}
+
+// Helpers
+
+void Init_Game(void) {
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++)
+      board[i][j] = 0;
+
+  currentPlayer = 1;
+  gameActive = 1;
+
+  BSP_LCD_Clear(LCD_COLOR_BLACK);
+  Draw_Grid();
+}
+
+void Draw_Grid(void) {
+  BSP_LCD_SetTextColor(LCD_COLOR_WHITE);
+
+  // Vert
+  BSP_LCD_DrawLine(CELL_W, 0, CELL_W, 272);
+  BSP_LCD_DrawLine(CELL_W * 2, 0, CELL_W * 2, 272);
+
+  // Horiz
+  BSP_LCD_DrawLine(0, CELL_H, 480, CELL_H);
+  BSP_LCD_DrawLine(0, CELL_H * 2, 480, CELL_H * 2);
+}
+
+void Draw_X(int row, int col) {
+  int cx = col * CELL_W + (CELL_W / 2);
+  int cy = row * CELL_H + (CELL_H / 2);
+
+  BSP_LCD_SetTextColor(LCD_COLOR_RED);
+  // Thick X
+  for (int i = -2; i <= 2; i++) {
+    BSP_LCD_DrawLine(cx - 40 + i, cy - 40, cx + 40 + i, cy + 40);
+    BSP_LCD_DrawLine(cx + 40 + i, cy - 40, cx - 40 + i, cy + 40);
+  }
+}
+
+void Draw_O(int row, int col) {
+  int cx = col * CELL_W + (CELL_W / 2);
+  int cy = row * CELL_H + (CELL_H / 2);
+
+  BSP_LCD_SetTextColor(LCD_COLOR_BLUE);
+  BSP_LCD_DrawCircle(cx, cy, 35);
+  BSP_LCD_DrawCircle(cx, cy, 34);
+  BSP_LCD_DrawCircle(cx, cy, 33);
+}
+
+int Check_Winner(void) {
+  for (int i = 0; i < 3; i++) {
+    if (board[i][0] != 0 && board[i][0] == board[i][1] &&
+        board[i][1] == board[i][2])
+      return board[i][0];
+    if (board[0][i] != 0 && board[0][i] == board[1][i] &&
+        board[1][i] == board[2][i])
+      return board[0][i];
+  }
+  if (board[0][0] != 0 && board[0][0] == board[1][1] &&
+      board[1][1] == board[2][2])
+    return board[0][0];
+  if (board[0][2] != 0 && board[0][2] == board[1][1] &&
+      board[1][1] == board[2][0])
+    return board[0][2];
+
+  return 0;
+}
+
+/* --- CLOCK CONFIGURATION (216 MHz) --- */
+void SystemClock_Config(void) {
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLM = 25;
+  RCC_OscInitStruct.PLL.PLLN = 432;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = 9;
+
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+    Error_Handler();
+  if (HAL_PWREx_EnableOverDrive() != HAL_OK)
+    Error_Handler();
+
+  RCC_ClkInitStruct.ClockType = (RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                                 RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2);
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_7) != HAL_OK)
+    Error_Handler();
+}
+
+void Error_Handler(void) {
+  while (1) {
+    BSP_LED_Toggle(LED1);
+    HAL_Delay(100);
+  }
+}

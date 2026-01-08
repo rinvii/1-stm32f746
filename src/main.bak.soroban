@@ -1,0 +1,234 @@
+// clang-format off
+#include "stm32f7xx_hal.h"
+#include "stm32746g_discovery.h"
+#include "stm32746g_discovery_sdram.h"
+#include "stm32746g_discovery_lcd.h"
+#include "stm32746g_discovery_ts.h"
+// clang-format on
+
+// System Config
+extern "C" void SysTick_Handler(void) { HAL_IncTick(); }
+
+// Constants & Globals
+#define NUM_COLS 9
+#define COL_WIDTH (480 / NUM_COLS)
+#define BEAM_Y 80
+#define BEAD_W 40
+#define BEAD_H 25
+#define BEAD_RADIUS 12
+
+// Colors
+#define COLOR_FRAME 0xFF8B4513 // Saddle Brown
+#define COLOR_ROD 0xFFC0C0C0   // Silver
+#define COLOR_BEAD 0xFFCD5C5C  // Indian Red
+#define COLOR_BEAM 0xFF000000  // Black
+#define COLOR_BG 0xFFF5DEB3    // Wheat
+
+// State
+uint8_t columns[NUM_COLS] = {0};
+
+// Prototypes
+void SystemClock_Config(void);
+void Error_Handler(void);
+void Draw_Soroban(void);
+void Draw_Column(int colIndex);
+void Draw_Bead(int cx, int cy);
+void Handle_Touch(int x, int y);
+
+int main(void) {
+  // Hardware Init
+  HAL_Init();
+  BSP_LED_Init(LED1);
+  SystemClock_Config();
+
+  // LCD Init
+  if (BSP_LCD_Init() != LCD_OK)
+    Error_Handler();
+  BSP_LCD_LayerDefaultInit(0, LCD_FB_START_ADDRESS);
+  BSP_LCD_SelectLayer(0);
+  BSP_LCD_DisplayOn();
+
+  // Touch Init
+  if (BSP_TS_Init(BSP_LCD_GetXSize(), BSP_LCD_GetYSize()) != TS_OK)
+    Error_Handler();
+
+  // Initial Render
+  BSP_LCD_Clear(COLOR_BG);
+  Draw_Soroban();
+
+  TS_StateTypeDef TS_State;
+
+  // Main Loop
+  while (1) {
+    BSP_TS_GetState(&TS_State);
+
+    if (TS_State.touchDetected) {
+      int x = TS_State.touchX[0];
+      int y = TS_State.touchY[0];
+
+      Handle_Touch(x, y);
+
+      // Debounce
+      HAL_Delay(150);
+    }
+    HAL_Delay(10);
+  }
+}
+
+// Logic
+
+void Draw_Bead(int cx, int cy) {
+  BSP_LCD_SetTextColor(COLOR_BEAD);
+  BSP_LCD_FillEllipse(cx, cy, BEAD_W / 2, BEAD_H / 2);
+  // Highlight
+  BSP_LCD_SetTextColor(LCD_COLOR_WHITE);
+  BSP_LCD_FillEllipse(cx - 5, cy - 5, 4, 4);
+}
+
+void Draw_Column(int i) {
+  int cx = i * COL_WIDTH + (COL_WIDTH / 2);
+  uint8_t val = columns[i];
+
+  // Clear Column
+  BSP_LCD_SetTextColor(COLOR_BG);
+  BSP_LCD_FillRect(i * COL_WIDTH + 2, 0, COL_WIDTH - 4, 272);
+
+  // Draw Rod
+  BSP_LCD_SetTextColor(COLOR_ROD);
+  BSP_LCD_FillRect(cx - 2, 0, 4, 272);
+
+  // Draw Beam
+  BSP_LCD_SetTextColor(COLOR_FRAME);
+  BSP_LCD_FillRect(0, BEAM_Y, 480, 10);
+
+  // Heaven Bead
+  int heaven_y;
+  if (val >= 5)
+    heaven_y = BEAM_Y - (BEAD_H / 2) - 5; // Down
+  else
+    heaven_y = 20; // Up
+  Draw_Bead(cx, heaven_y);
+
+  // Earth Beads
+  int earth_active_count = val % 5;
+
+  // Draw 4 Earth beads
+  for (int b = 0; b < 4; b++) {
+    int bead_y;
+    if (b < earth_active_count) {
+      bead_y = (BEAM_Y + 10) + (BEAD_H / 2) + 5 + (b * BEAD_H);
+    } else {
+      bead_y = 270 - (BEAD_H / 2) - ((3 - b) * BEAD_H);
+    }
+    Draw_Bead(cx, bead_y);
+  }
+
+  // Draw Value
+  BSP_LCD_SetTextColor(LCD_COLOR_BLACK);
+  BSP_LCD_SetBackColor(COLOR_BG);
+  BSP_LCD_SetFont(&Font12);
+  char numStr[2];
+  numStr[0] = val + '0';
+  numStr[1] = '\0';
+  BSP_LCD_DisplayStringAt(cx - 5, 255, (uint8_t *)numStr, LEFT_MODE);
+}
+
+void Draw_Soroban(void) {
+  for (int i = 0; i < NUM_COLS; i++) {
+    Draw_Column(i);
+  }
+
+  // Frame
+  BSP_LCD_SetTextColor(COLOR_FRAME);
+  BSP_LCD_DrawRect(0, 0, 479, 271);
+  BSP_LCD_DrawRect(1, 1, 477, 269);
+
+  // Reset
+  BSP_LCD_SetTextColor(LCD_COLOR_RED);
+  BSP_LCD_FillRect(450, 0, 30, 20);
+  BSP_LCD_SetTextColor(LCD_COLOR_WHITE);
+  BSP_LCD_SetBackColor(LCD_COLOR_RED);
+  BSP_LCD_SetFont(&Font12);
+  BSP_LCD_DisplayStringAt(452, 5, (uint8_t *)"CLR", LEFT_MODE);
+}
+
+void Handle_Touch(int x, int y) {
+  // Reset Button
+  if (x > 450 && y < 30) {
+    for (int i = 0; i < NUM_COLS; i++)
+      columns[i] = 0;
+    Draw_Soroban();
+    return;
+  }
+
+  // Column
+  int col = x / COL_WIDTH;
+  if (col >= NUM_COLS)
+    return;
+
+  uint8_t currentVal = columns[col];
+  uint8_t earthVal = currentVal % 5;
+  uint8_t heavenVal = (currentVal >= 5) ? 5 : 0;
+
+  // Heaven Logic
+  if (y < BEAM_Y) {
+    if (heavenVal == 5)
+      heavenVal = 0;
+    else
+      heavenVal = 5;
+
+    columns[col] = heavenVal + earthVal;
+    Draw_Column(col);
+  }
+
+  // Earth Logic
+  else if (y > (BEAM_Y + 10)) {
+    int gapY = (BEAM_Y + 10) + (earthVal * BEAD_H) + 20;
+
+    if (y > gapY) {
+      if (earthVal < 4)
+        earthVal++;
+    } else {
+      if (earthVal > 0)
+        earthVal--;
+    }
+
+    columns[col] = heavenVal + earthVal;
+    Draw_Column(col);
+  }
+}
+
+/* --- CLOCK & ERROR HANDLERS --- */
+void SystemClock_Config(void) {
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLM = 25;
+  RCC_OscInitStruct.PLL.PLLN = 432;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = 9;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+    Error_Handler();
+  if (HAL_PWREx_EnableOverDrive() != HAL_OK)
+    Error_Handler();
+  RCC_ClkInitStruct.ClockType = (RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                                 RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2);
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_7) != HAL_OK)
+    Error_Handler();
+}
+
+void Error_Handler(void) {
+  while (1) {
+    BSP_LED_Toggle(LED1);
+    HAL_Delay(100);
+  }
+}
